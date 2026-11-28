@@ -101,8 +101,11 @@ class PiaClient:
         self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self.timeout = timeout
+        self.entered = {}   # url -> (post_url, data, referer)：已成功進入過的資訊頁
+        self.requests = 0   # 送出的請求數 (統計用)
 
     def _req(self, url, data=None, referer=None):
+        self.requests += 1
         headers = {"User-Agent": UA, "Accept-Language": "ja,en;q=0.8",
                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
         if referer:
@@ -124,8 +127,15 @@ class PiaClient:
         return status, final, raw.decode("utf-8", "replace")
 
     def fetch_event(self, url):
-        """取得活動的票券資訊頁。pia 會先把 GET 導向說明頁(LP)，再用 POST 進入資訊頁。"""
+        """取得活動的票券資訊頁。pia 會先把 GET 導向說明頁(LP)，再用 POST 進入資訊頁。
+        成功進入過一次後，沿用同一個 session 直接讀資訊頁 (1 次請求，像在瀏覽器按重新整理)。"""
         ev = _event_cd(url)
+        if url in self.entered:
+            post_url, data, ref = self.entered[url]
+            status, final, raw = self._req(post_url, data=data, referer=ref)
+            if not (status == 200 and _is_lp_redirect(raw)):
+                return status, final, raw  # 成功、塞車或錯誤都直接回傳，不重走流程
+            del self.entered[url]          # session 過期，重新走一次完整流程
         status, final, raw = self._req(url)
         for _ in range(3):
             if status != 200:
@@ -143,10 +153,18 @@ class PiaClient:
                 data = dict(form["inputs"]) if form else {}
                 data.update({"firstModalFlg": "true", "simpleAuthFlg": "true", "lpViewFlg": "true"})
                 post_url = urllib.parse.urljoin(final, html.unescape(form["action"])) if form else url
-                status, final, raw = self._req(post_url, data=data, referer=final)
+                lp = final
+                status, final, raw = self._req(post_url, data=data, referer=lp)
+                if status == 200 and "performance-list-panel" in raw:
+                    self.entered[url] = (post_url, data, lp)
                 continue
             break
         return status, final, raw
+
+
+def _is_lp_redirect(raw):
+    """是否為「自動導向說明頁」的頁面 (代表 session 已失效)"""
+    return "performance-list-panel" not in raw and bool(re.search(r'<form[^>]+action="[^"]*/lp/', raw))
 
 
 def _event_cd(url):
@@ -260,6 +278,8 @@ def check_event(client, ev, dump=False, exclude=()):
         log(f"已存檔 dump_{tag}.html / dump_{tag}.txt (HTTP {status}, {final})")
     if status == 403:
         return {"ok": False, "reason": "被 pia 拒絕 (HTTP 403)，這個 IP 可能被擋了"}
+    if "sorry.pia.jp" in final:
+        return {"ok": False, "reason": "pia 分流中 (被隨機導到 sorry.pia.jp 等待頁)，稍後重試"}
     if status == 429 or ("performance-list-panel" not in raw and any(w in text for w in BUSY_WORDS)):
         return {"ok": False, "reason": f"pia 塞車中 (HTTP {status})"}
     if status != 200:
@@ -399,11 +419,13 @@ def run(cfg, once=False, dump=False, duration_min=0):
             except Exception as e:  # noqa
                 log(f"{url} 錯誤: {e}")
                 busy = True
+                client = PiaClient()  # 連線錯誤才換新 session
                 continue
             if not res["ok"]:
                 log(f"{ev.get('name') or url}: {res['reason']}")
                 busy = True
-                client = PiaClient()  # 換新 session 再試
+                if "403" in res["reason"]:
+                    client = PiaClient()
                 continue
 
             if res.get("sale_end"):
@@ -414,7 +436,7 @@ def run(cfg, once=False, dump=False, duration_min=0):
                 log(f"{res['title']}: 找不到場次資訊 (可用 --dump 檢查頁面)")
                 continue
             summary = ", ".join(f"{p['label']}={'有票' if p['status'] == 'available' else '無'}" for p in perfs)
-            log(f"{res['title']}: {summary}")
+            log(f"{res['title']}: {summary}  (累計請求 {client.requests} 次)")
 
             newly = []
             now = time.time()
