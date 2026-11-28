@@ -325,8 +325,16 @@ def load_config():
     if "LINE_USER_IDS" in env:
         cfg["line_user_ids"] = [u.strip() for u in env["LINE_USER_IDS"].split(",") if u.strip()]
     if env.get("PIA_EVENT_URLS", "").strip():
-        urls = [u.strip() for u in re.split(r"[\s,]+", env["PIA_EVENT_URLS"]) if u.strip()]
-        cfg["events"] = [{"url": u} for u in urls]
+        # 一行一個；可寫成「名稱 | 網址」
+        events = []
+        for line in env["PIA_EVENT_URLS"].splitlines():
+            if "|" in line:
+                name, url = line.rsplit("|", 1)
+                if url.strip():
+                    events.append({"name": name.strip(), "url": url.strip()})
+            else:
+                events += [{"url": u} for u in re.split(r"[\s,]+", line) if u.strip()]
+        cfg["events"] = events
     for key in ("interval_seconds", "remind_every_minutes"):
         if env.get(key.upper(), "").strip():
             cfg[key] = int(env[key.upper()])
