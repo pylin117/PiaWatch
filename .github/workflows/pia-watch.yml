@@ -2,7 +2,7 @@ name: PIA 報報
 
 on:
   schedule:
-    - cron: "3-59/15 * * * *"
+    - cron: "7 */6 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 350
     env:
       LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
       LINE_USER_IDS: ${{ secrets.LINE_USER_IDS }}
@@ -48,7 +48,7 @@ jobs:
 
       - name: Watch
         if: github.event.inputs.mode == '' || github.event.inputs.mode == 'watch'
-        run: python3 pia_watch.py --once
+        run: python3 pia_watch.py --duration 340
 
       - uses: actions/cache/save@v4
         if: always() && hashFiles('state.json') != ''
