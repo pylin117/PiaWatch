@@ -1,0 +1,15 @@
+{
+  "line_channel_access_token": "在這裡貼上 Channel access token (long-lived)",
+  "line_user_ids": ["在這裡貼上你的 User ID (U 開頭)"],
+
+  "interval_seconds": 60,
+  "remind_every_minutes": 30,
+  "exclude_seat_keywords": ["車イス"],
+
+  "events": [
+    {
+      "name": "",
+      "url": ""
+    }
+  ]
+}
