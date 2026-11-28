@@ -436,7 +436,7 @@ def run(cfg, once=False, dump=False, duration_min=0):
                 log(f"{res['title']}: 找不到場次資訊 (可用 --dump 檢查頁面)")
                 continue
             summary = ", ".join(f"{p['label']}={'有票' if p['status'] == 'available' else '無'}" for p in perfs)
-            log(f"{res['title']}: {summary}  (累計請求 {client.requests} 次)")
+            log(f"{res['title']}: {summary}")
 
             newly = []
             now = time.time()
