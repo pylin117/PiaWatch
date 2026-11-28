@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -258,6 +258,8 @@ def check_event(client, ev, dump=False, exclude=()):
         (BASE_DIR / f"dump_{tag}.html").write_text(raw, encoding="utf-8")
         (BASE_DIR / f"dump_{tag}.txt").write_text(text, encoding="utf-8")
         log(f"已存檔 dump_{tag}.html / dump_{tag}.txt (HTTP {status}, {final})")
+    if status == 403:
+        return {"ok": False, "reason": "被 pia 拒絕 (HTTP 403)，這個 IP 可能被擋了"}
     if status == 429 or ("performance-list-panel" not in raw and any(w in text for w in BUSY_WORDS)):
         return {"ok": False, "reason": f"pia 塞車中 (HTTP {status})"}
     if status != 200:
@@ -269,7 +271,27 @@ def check_event(client, ev, dump=False, exclude=()):
         perfs = analyze_html(raw, exclude)
     else:  # 頁面改版時的備用判斷
         perfs = analyze(text)
-    return {"ok": True, "title": title, "perfs": perfs, "final": final}
+    return {"ok": True, "title": title, "perfs": perfs, "final": final,
+            "sale_end": parse_sale_end(text)}
+
+
+JST = timezone(timedelta(hours=9))
+
+
+def parse_sale_end(text):
+    """從「受付期間：2026/11/28(土) 昼12:00 ～ 2026/12/17(木) 20:00」取出結束時間 (日本時間)"""
+    i = text.find("受付期間")
+    if i < 0:
+        return None
+    seg = text[i:i + 200]
+    found = re.findall(r"(20\d{2})/(\d{1,2})/(\d{1,2})\s*[\(（][^)）]*[\)）]\s*[^\d\n]{0,2}\s*(\d{1,2}):(\d{2})", seg)
+    if len(found) < 2:
+        return None
+    y, mo, d, h, mi = map(int, found[1])
+    try:
+        return datetime(y, mo, d, h, mi, tzinfo=JST).isoformat()
+    except ValueError:
+        return None
 
 
 # ---------------------------------------------------------------- LINE
@@ -303,7 +325,7 @@ def line_send(cfg, message):
 # ---------------------------------------------------------------- main loop
 def load_json(path, default):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return default
 
@@ -357,6 +379,21 @@ def run(cfg, once=False, dump=False, duration_min=0):
         busy = False
         for ev in events:
             url = ev["url"]
+            ev_state = state.setdefault(url, {})
+            end = ev_state.get("_sale_end")
+            if end and datetime.now(JST) >= datetime.fromisoformat(end):
+                if not ev_state.get("_end_notified"):
+                    name = ev.get("name") or ev_state.get("_title") or url
+                    line_send(cfg, "\n".join([
+                        "⏰ 販售期間已結束", name,
+                        f"受付期間到 {end[:16].replace('T', ' ')} (日本時間) 為止",
+                        "", "請記得停用自動檢查：",
+                        "GitHub → Actions → PIA 報報 → 右上角 ⋯ → Disable workflow",
+                        "(或從 PIA_EVENT_URLS 移除這個網址)"]))
+                    ev_state["_end_notified"] = True
+                    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+                log(f"{ev.get('name') or url}: 販售期間已結束 ({end})，不再檢查")
+                continue
             try:
                 res = check_event(client, ev, dump=dump, exclude=exclude)
             except Exception as e:  # noqa
@@ -369,6 +406,9 @@ def run(cfg, once=False, dump=False, duration_min=0):
                 client = PiaClient()  # 換新 session 再試
                 continue
 
+            if res.get("sale_end"):
+                ev_state["_sale_end"] = res["sale_end"]
+            ev_state["_title"] = res["title"]
             perfs = res["perfs"]
             if not perfs:
                 log(f"{res['title']}: 找不到場次資訊 (可用 --dump 檢查頁面)")
@@ -376,7 +416,6 @@ def run(cfg, once=False, dump=False, duration_min=0):
             summary = ", ".join(f"{p['label']}={'有票' if p['status'] == 'available' else '無'}" for p in perfs)
             log(f"{res['title']}: {summary}")
 
-            ev_state = state.setdefault(url, {})
             newly = []
             now = time.time()
             for p in perfs:
