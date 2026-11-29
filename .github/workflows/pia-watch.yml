@@ -2,7 +2,9 @@ name: PIA 報報
 
 on:
   schedule:
-    - cron: "11 */6 * * *"
+    # 每 30 分鐘觸發一次。搭配下方 concurrency，
+    # 前一輪還在跑時新的一輪會排隊等待，前一輪一結束就立刻接手，達到無空檔監控。
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -11,6 +13,7 @@ on:
         default: watch
         options: [watch, test-line, dump]
 
+# 同時只跑一輪；排隊中的只保留最新一個，其餘會顯示為 cancelled（正常現象）
 concurrency:
   group: pia-watch
   cancel-in-progress: false
